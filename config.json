@@ -1,0 +1,23 @@
+{
+  "enabled": true,
+  "portal_port": 80,
+  "password": "",
+  "require_phone": true,
+  "phone_regex": "^1[3-9]\\d{9}$",
+  "min_password_len": 6,
+  "verify_registered_password": true,
+  "registrations_file": "registrations.jsonl",
+  "title": "WiFi 认证",
+  "subtitle": "连接网络前请先完成认证",
+  "notice": "首次使用请填写手机号并设置密码（无需验证码）；已注册用户请输入原密码。",
+  "button_text": "立即连接",
+  "success_title": "认证成功",
+  "success_text": "现在可以正常上网了",
+  "after_auth_url": "http://www.baidu.com",
+  "show_after_auth_url": true,
+  "poll_interval": 3,
+  "disable_ipv6_forward": true,
+  "block_until_auth": true,
+  "force_iface": "",
+  "hijack_dns": true
+}

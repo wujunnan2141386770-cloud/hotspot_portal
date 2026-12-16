@@ -1,0 +1,6 @@
+id=hotspot_portal
+name=热点门户认证 Hotspot Portal
+version=v1.1.3
+versionCode=5
+author=笙梦
+description=连上热点自动弹出认证页；支持手机号+短信验证码注册、手机号+密码注册、共享密码三种模式。数据保存在 /sdcard/HotspotPortal，内置 WebUI 控制台。

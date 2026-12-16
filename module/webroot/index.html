@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>热点门户 · 控制台</title>
+<style>
+  :root{
+    --bg:#0f1115; --card:#171a21; --card2:#1d212a; --line:#2a2f3a;
+    --fg:#e8ecf3; --muted:#8d97a8; --accent:#4da3ff; --ok:#37d67a;
+    --warn:#ffb020; --err:#ff5c5c; --radius:14px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;background:var(--bg);color:var(--fg);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;
+    padding:14px 14px calc(70px + env(safe-area-inset-bottom));}
+  h1{font-size:17px;margin:2px 0 2px;font-weight:650}
+  .sub{color:var(--muted);font-size:12.5px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    padding:14px;margin-top:12px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .row.between{justify-content:space-between}
+  .kv{display:grid;grid-template-columns:96px 1fr;gap:6px 10px;font-size:13.5px}
+  .kv .k{color:var(--muted)}
+  .kv .v{word-break:break-all}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block;margin-right:6px}
+  .dot.on{background:var(--ok);box-shadow:0 0 8px rgba(55,214,122,.6)}
+  .dot.off{background:var(--err)}
+  button{font:inherit;color:var(--fg);background:var(--card2);border:1px solid var(--line);
+    border-radius:10px;padding:9px 13px;cursor:pointer}
+  button:active{transform:scale(.98)}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#06121f;font-weight:600}
+  button.danger{color:var(--err)}
+  button.sm{padding:6px 10px;font-size:13px;border-radius:8px}
+  input,select,textarea{font:inherit;color:var(--fg);background:#0c0e12;border:1px solid var(--line);
+    border-radius:10px;padding:10px 11px;width:100%;outline:none}
+  input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+  label{display:block;font-size:12.5px;color:var(--muted);margin:10px 0 5px}
+  .tabs{position:fixed;left:0;right:0;bottom:0;display:flex;background:rgba(15,17,21,.96);
+    border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);backdrop-filter:blur(8px)}
+  .tabs button{flex:1;background:none;border:0;border-radius:0;padding:12px 0;color:var(--muted);font-size:13px}
+  .tabs button.active{color:var(--accent);font-weight:600}
+  .hide{display:none!important}
+  .list{margin-top:10px;border-top:1px solid var(--line)}
+  .item{display:flex;gap:10px;justify-content:space-between;align-items:center;
+    padding:11px 0;border-bottom:1px solid var(--line)}
+  .item .meta{font-size:12px;color:var(--muted);margin-top:2px}
+  .phone{font-weight:600;letter-spacing:.3px}
+  pre{background:#0c0e12;border:1px solid var(--line);border-radius:10px;padding:10px;
+    font-size:11.5px;line-height:1.45;overflow:auto;max-height:52vh;white-space:pre-wrap;word-break:break-all}
+  .toast{position:fixed;left:50%;bottom:86px;transform:translateX(-50%) translateY(10px);
+    background:#232936;border:1px solid var(--line);color:var(--fg);padding:9px 14px;border-radius:10px;
+    font-size:13px;opacity:0;transition:.2s;pointer-events:none;max-width:86vw;text-align:center;z-index:9}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .badge{font-size:11px;padding:2px 7px;border-radius:20px;background:#22303f;color:#8fc3ff}
+  .badge.gray{background:#242a33;color:var(--muted)}
+  .empty{color:var(--muted);text-align:center;padding:18px 0;font-size:13px}
+  .hint{color:var(--muted);font-size:12px;margin-top:8px}
+</style>
+</head>
+<body>
+
+<h1>热点门户 · 控制台</h1>
+<div class="sub" id="subline">读取中…</div>
+
+<!-- ============ 状态 ============ -->
+<section id="tab-status">
+  <div class="card">
+    <div class="row between">
+      <div><span class="dot" id="runDot"></span><b id="runText">未知</b></div>
+      <div class="row">
+        <button class="sm" onclick="loadAll()">刷新</button>
+        <button class="sm" onclick="act('restart','确定重启守护进程？')">重启</button>
+      </div>
+    </div>
+    <div class="kv" style="margin-top:12px">
+      <div class="k">热点网卡</div><div class="v" id="v-iface">—</div>
+      <div class="k">网关地址</div><div class="v" id="v-ip">—</div>
+      <div class="k">认证方式</div><div class="v" id="v-mode">—</div>
+      <div class="k">短信通道</div><div class="v" id="v-sms">—</div>
+      <div class="k">进程</div><div class="v" id="v-pid">—</div>
+      <div class="k">数据目录</div><div class="v" id="v-data">—</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row between">
+      <b>已认证设备</b><span class="sub" id="authedCount">0</span>
+    </div>
+    <div id="authedList"><div class="empty">暂无</div></div>
+  </div>
+</section>
+
+<!-- ============ 用户 ============ -->
+<section id="tab-users" class="hide">
+  <div class="card">
+    <div class="row between">
+      <b>注册用户</b>
+      <button class="sm" onclick="copyUsers()">复制列表</button>
+    </div>
+    <div id="userList"><div class="empty">暂无</div></div>
+  </div>
+  <div class="card">
+    <b>添加用户</b>
+    <label>手机号</label>
+    <input id="addPhone" type="tel" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
+    <label>密码（可选，register 模式需要）</label>
+    <input id="addPw" type="password" placeholder="留空则仅登记手机号">
+    <div class="hint">短信模式下手动添加的手机号会进入白名单，认证时免验证码。</div>
+    <div class="row" style="margin-top:12px">
+      <button class="primary" onclick="addUser()">添加</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 短信 ============ -->
+<section id="tab-sms" class="hide">
+  <div class="card">
+    <b>短信通道</b>
+    <label>提供方</label>
+    <select id="cfgProvider" onchange="renderSmsFields()">
+      <option value="local">本机 SIM 卡（Termux:API）</option>
+      <option value="custom">自定义 HTTP 网关</option>
+      <option value="aliyun">阿里云短信</option>
+    </select>
+
+    <div id="f-local">
+      <label>SIM 卡槽</label>
+      <input id="cfgSlot" type="number" placeholder="-1 跟随系统默认，0/1 指定卡槽">
+      <label>短信正文模板</label>
+      <textarea id="cfgLocalText" rows="2"></textarea>
+    </div>
+
+    <div id="f-custom" class="hide">
+      <label>网关地址（收到 POST JSON）</label>
+      <input id="cfgCustomUrl" placeholder="https://your-gateway/send">
+      <label>Token（可选，走 Authorization: Bearer）</label>
+      <input id="cfgCustomToken" placeholder="留空则不带">
+    </div>
+
+    <div id="f-aliyun" class="hide">
+      <label>AccessKey ID</label>
+      <input id="cfgAkId" placeholder="LTAI...">
+      <label>AccessKey Secret</label>
+      <input id="cfgAkSecret" type="password" placeholder="••••••">
+      <label>短信签名</label>
+      <input id="cfgSignName" placeholder="例如：热点认证">
+      <label>模板 CODE</label>
+      <input id="cfgTplCode" placeholder="SMS_123456789">
+    </div>
+
+    <div class="row" style="margin-top:14px">
+      <button class="primary" onclick="saveSms()">保存配置</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <b>测试发码</b>
+    <label>接收手机号</label>
+    <input id="testPhone" type="tel" inputmode="numeric" maxlength="11" placeholder="11 位手机号">
+    <div class="row" style="margin-top:12px">
+      <button onclick="testSms()">发送测试短信</button>
+    </div>
+    <div class="hint">会走真实通道，产生一条短信费用。</div>
+  </div>
+</section>
+
+<!-- ============ 日志 ============ -->
+<section id="tab-logs" class="hide">
+  <div class="card">
+    <div class="row between">
+      <b>portal.log</b>
+      <div class="row">
+        <button class="sm" onclick="loadLogs()">刷新</button>
+        <button class="sm" onclick="copyLogs()">复制</button>
+      </div>
+    </div>
+    <pre id="logBox" style="margin-top:12px">读取中…</pre>
+  </div>
+</section>
+
+<nav class="tabs">
+  <button data-tab="status" class="active" onclick="switchTab('status')">状态</button>
+  <button data-tab="users" onclick="switchTab('users')">用户</button>
+  <button data-tab="sms" onclick="switchTab('sms')">短信</button>
+  <button data-tab="logs" onclick="switchTab('logs')">日志</button>
+</nav>
+
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const BASE = "/data/adb/modules/hotspot_portal";
+const CTL = BASE + "/webctl.sh";
+let CFG = {}, LOGTEXT = "", USERS = [];
+
+function toast(msg){
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.classList.add("show");
+  clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove("show"), 2200);
+}
+
+function q(s){ return "'" + String(s).replace(/'/g, "'\\''") + "'"; }
+
+/* KernelSU WebUI 的 ksu.exec：Java 桥要求 (cmd, optionsJson, callbackName) */
+function exec(cmd){
+  return new Promise(resolve => {
+    if (typeof ksu === "undefined" || !ksu.exec){
+      resolve({code:-1, out:"", err:"请从 KernelSU 管理器的 WebUI 打开"});
+      return;
+    }
+    let done = false;
+    const finish = (code, out, err) => {
+      if (done) return; done = true;
+      resolve({code:Number(code), out:String(out||""), err:String(err||"")});
+    };
+    const name = "__hp_cb_" + Date.now().toString(36) + Math.random().toString(36).slice(2);
+    window[name] = (code, out, err) => { delete window[name]; finish(code, out, err); };
+    try{
+      const ret = ksu.exec(cmd, JSON.stringify({cwd: BASE}), name);
+      if (ret && typeof ret.then === "function") ret.then(v => finish(0, v, ""));
+    }catch(e){ delete window[name]; finish(-1, "", String(e)); }
+    setTimeout(()=>{ if (!done){ delete window[name]; finish(-1, "", "执行超时"); } }, 40000);
+  });
+}
+
+async function ctl(action, ...args){
+  const cmd = ["sh", q(CTL), q(action), ...args.map(q)].join(" ");
+  const r = await exec(cmd);
+  const text = (r.out || "").trim();
+  try {
+    return JSON.parse(text.split("\n").filter(Boolean).pop());
+  } catch(e){
+    return {ok:false, msg:(r.err || text || "无返回").slice(0,300)};
+  }
+}
+
+/* ---------- 状态 ---------- */
+async function loadStatus(){
+  const s = await ctl("status");
+  if (s.running === undefined){
+    document.getElementById("subline").textContent = s.msg || "读取失败";
+    return;
+  }
+  document.getElementById("runDot").className = "dot " + (s.running ? "on" : "off");
+  document.getElementById("runText").textContent = s.running ? "运行中" : "未运行";
+  const hs = s.hotspot || null;
+  document.getElementById("v-iface").textContent = hs ? hs.iface : "热点未开启";
+  document.getElementById("v-ip").textContent = hs ? (hs.ip + "/" + hs.prefix) : "—";
+  const modeName = {sms:"短信验证码", register:"手机号+密码", password:"共享密码"}[s.auth_mode] || s.auth_mode;
+  document.getElementById("v-mode").textContent = modeName;
+  const pv = {local:"本机 SIM 卡", custom:"自定义 HTTP", aliyun:"阿里云"}[s.sms_provider] || s.sms_provider;
+  document.getElementById("v-sms").textContent = pv + (s.sms_configured ? " · 已就绪" : " · 未配置");
+  document.getElementById("v-pid").textContent = s.pid || "—";
+  document.getElementById("v-data").textContent = s.data_dir || "—";
+  document.getElementById("subline").textContent = s.data_dir || "";
+
+  const list = document.getElementById("authedList");
+  const ips = s.authed || [];
+  document.getElementById("authedCount").textContent = ips.length + " 台";
+  list.innerHTML = ips.length
+    ? ips.map(ip => `<div class="item"><div class="phone">${escapeHtml(ip)}</div>
+        <span class="badge">已放行</span></div>`).join("")
+    : `<div class="empty">暂无</div>`;
+}
+
+/* ---------- 用户 ---------- */
+async function loadUsers(){
+  const r = await ctl("users");
+  USERS = r.users || [];
+  const box = document.getElementById("userList");
+  if (!USERS.length){ box.innerHTML = `<div class="empty">暂无</div>`; return; }
+  box.innerHTML = USERS.map(u => `
+    <div class="item">
+      <div>
+        <div class="phone">${escapeHtml(u.phone)}</div>
+        <div class="meta">${escapeHtml(u.time || "")} · ${escapeHtml(u.ip || "")}
+          · ${u.verified === "manual" ? "手动添加" : u.verified === "sms" ? "短信认证" : "密码注册"}
+          ${u.has_password ? " · 有密码" : ""}</div>
+      </div>
+      <button class="sm danger" onclick="delUser('${escapeHtml(u.phone)}')">删除</button>
+    </div>`).join("");
+}
+
+async function addUser(){
+  const phone = document.getElementById("addPhone").value.trim();
+  const pw = document.getElementById("addPw").value;
+  if (!/^1[3-9]\d{9}$/.test(phone)){ toast("请输入正确的 11 位手机号"); return; }
+  const r = await ctl("user-add", phone, pw);
+  toast(r.msg || (r.ok ? "已添加" : "失败"));
+  if (r.ok){ document.getElementById("addPhone").value = ""; document.getElementById("addPw").value = ""; loadUsers(); }
+}
+
+async function delUser(phone){
+  if (!confirm("删除 " + phone + " ？")) return;
+  const r = await ctl("user-del", phone);
+  toast(r.msg || (r.ok ? "已删除" : "失败"));
+  if (r.ok) loadUsers();
+}
+
+function copyUsers(){
+  if (!USERS.length){ toast("列表为空"); return; }
+  const text = USERS.map(u => [u.phone, u.verified, u.time, u.ip].join("\t")).join("\n");
+  copy(text, "用户列表已复制");
+}
+
+/* ---------- 短信 ---------- */
+async function loadConfig(){
+  const r = await ctl("config-get");
+  if (!r.ok){ toast(r.msg || "读取配置失败"); return; }
+  CFG = r.config || {};
+  document.getElementById("cfgProvider").value = CFG.sms_provider || "local";
+  document.getElementById("cfgSlot").value = CFG.sms_local_slot ?? -1;
+  document.getElementById("cfgLocalText").value = CFG.sms_local_text || "";
+  document.getElementById("cfgCustomUrl").value = CFG.sms_custom_url || "";
+  document.getElementById("cfgCustomToken").value = CFG.sms_custom_token || "";
+  document.getElementById("cfgAkId").value = CFG.sms_aliyun_access_key_id || "";
+  document.getElementById("cfgAkSecret").value = CFG.sms_aliyun_access_key_secret || "";
+  document.getElementById("cfgSignName").value = CFG.sms_aliyun_sign_name || "";
+  document.getElementById("cfgTplCode").value = CFG.sms_aliyun_template_code || "";
+  renderSmsFields();
+}
+
+function renderSmsFields(){
+  const p = document.getElementById("cfgProvider").value;
+  document.getElementById("f-local").classList.toggle("hide", p !== "local");
+  document.getElementById("f-custom").classList.toggle("hide", p !== "custom");
+  document.getElementById("f-aliyun").classList.toggle("hide", p !== "aliyun");
+}
+
+async function saveSms(){
+  const p = document.getElementById("cfgProvider").value;
+  const patch = { sms_provider: p };
+  if (p === "local"){
+    patch.sms_local_slot = parseInt(document.getElementById("cfgSlot").value || "-1", 10);
+    patch.sms_local_text = document.getElementById("cfgLocalText").value;
+  } else if (p === "custom"){
+    patch.sms_custom_url = document.getElementById("cfgCustomUrl").value.trim();
+    patch.sms_custom_token = document.getElementById("cfgCustomToken").value.trim();
+  } else {
+    patch.sms_aliyun_access_key_id = document.getElementById("cfgAkId").value.trim();
+    patch.sms_aliyun_access_key_secret = document.getElementById("cfgAkSecret").value.trim();
+    patch.sms_aliyun_sign_name = document.getElementById("cfgSignName").value.trim();
+    patch.sms_aliyun_template_code = document.getElementById("cfgTplCode").value.trim();
+  }
+  const json = JSON.stringify(patch);
+  const cmd = "printf '%s' " + q(json) + " | sh " + q(CTL) + " config-set";
+  const r = await exec(cmd);
+  let res = {ok:false, msg:"保存失败"};
+  try { res = JSON.parse((r.out||"").trim()); } catch(e){ res.msg = (r.err||r.out||"").slice(0,200); }
+  toast(res.msg || (res.ok ? "已保存" : "失败"));
+  if (res.ok){
+    toast("已保存，正在重启…");
+    await ctl("restart");
+    setTimeout(loadStatus, 2500);
+  }
+}
+
+async function testSms(){
+  const phone = document.getElementById("testPhone").value.trim();
+  if (!/^1[3-9]\d{9}$/.test(phone)){ toast("请输入正确的 11 位手机号"); return; }
+  toast("发送中…");
+  const r = await ctl("sms-test", phone);
+  toast(r.msg || (r.ok ? "已发送" : "失败"));
+}
+
+/* ---------- 日志 ---------- */
+async function loadLogs(){
+  const r = await ctl("logs", "200");
+  LOGTEXT = r.text || "";
+  const box = document.getElementById("logBox");
+  box.textContent = LOGTEXT || "（空）";
+  box.scrollTop = box.scrollHeight;
+}
+
+function copyLogs(){ copy(LOGTEXT, "日志已复制"); }
+
+/* ---------- 通用 ---------- */
+function copy(text, okMsg){
+  const done = () => toast(okMsg || "已复制");
+  if (navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+  } else fallbackCopy(text, done);
+}
+function fallbackCopy(text, done){
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.select();
+  try { document.execCommand("copy"); done(); } catch(e){ toast("复制失败"); }
+  document.body.removeChild(ta);
+}
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+async function act(action, confirmText){
+  if (confirmText && !confirm(confirmText)) return;
+  const r = await ctl(action);
+  toast(r.msg || (r.ok ? "完成" : "失败"));
+  setTimeout(loadStatus, 2500);
+}
+
+function switchTab(name){
+  ["status","users","sms","logs"].forEach(t => {
+    document.getElementById("tab-" + t).classList.toggle("hide", t !== name);
+    document.querySelector(`.tabs button[data-tab="${t}"]`).classList.toggle("active", t === name);
+  });
+  if (name === "users") loadUsers();
+  if (name === "sms") loadConfig();
+  if (name === "logs") loadLogs();
+  if (name === "status") loadStatus();
+}
+
+async function loadAll(){
+  await loadStatus();
+  await loadUsers();
+}
+
+loadAll();
+setInterval(() => { if (!document.getElementById("tab-status").classList.contains("hide")) loadStatus(); }, 10000);
+</script>
+</body>
+</html>

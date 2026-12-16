@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.log
+dist/
+.build/
+module/run/
+module/config.json
+run/
+portal.log
+console.log
+registrations.jsonl
