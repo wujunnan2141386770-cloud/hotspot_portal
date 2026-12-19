@@ -43,10 +43,25 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
+      - name: Extract release notes
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          awk -v ver="## ${GITHUB_REF_NAME}" '
+            $0 == ver { on=1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > release_notes.md
+          if [ ! -s release_notes.md ]; then
+            echo "未在 CHANGELOG.md 找到 ${GITHUB_REF_NAME} 的说明，使用全文" >&2
+            sed 's/^/  /' CHANGELOG.md > release_notes.md
+          fi
+          echo "----- release notes -----"
+          cat release_notes.md
+
       - name: Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.zip
           fail_on_unmatched_files: true
-          generate_release_notes: true
+          body_path: release_notes.md

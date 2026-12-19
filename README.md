@@ -70,6 +70,23 @@ bash build.sh          # 生成 dist/hotspot_portal-v<版本>.zip
 
 把 zip 传到手机，用 **KernelSU Manager / Magisk** 安装，然后重启手机。已经部署过的话也可以用 `su -c sh install.sh` 免重启更新（会顺带重启守护进程）。
 
+每个 Release 的 zip 是完整的模块包，包含：
+
+| 文件 | 作用 |
+| --- | --- |
+| `portal.py` | 门户守护进程（热点检测、iptables 规则、认证页、短信、用户记录） |
+| `webroot/index.html` | KernelSU WebUI 控制台页面 |
+| `webctl.sh` | WebUI 调用后台的入口脚本 |
+| `boot.sh` / `service.sh` | 开机自启：等待存储与解锁后拉起守护进程 |
+| `start.sh` / `stop.sh` / `status.sh` | 手动启停与状态查看 |
+| `supervisor.sh` | 守护进程监督器（退出后自动重启） |
+| `common.sh` | 公共函数（找 python、确定数据目录） |
+| `config.example.json` | 配置模板（首次启动复制到 `/sdcard/HotspotPortal/config.json`） |
+| `module.prop` | 模块信息 |
+| `uninstall.sh` | 卸载清理脚本 |
+
+各版本改了什么见 [CHANGELOG.md](CHANGELOG.md)。
+
 ### 方式二：root 直接部署（开发调试，免重启）
 
 ```bash

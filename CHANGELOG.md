@@ -1,0 +1,33 @@
+# 更新日志
+
+## v1.1.4
+
+- 修复重启后守护进程不启动：`supervisor.sh` 的存活检查改为核对进程命令行，过期 `supervisor.pid` 被其他进程复用时不再误判“已在运行”
+- 修复 WebUI 状态误报“运行中”：`portal.py --ctl status` 同样核对进程命令行，必须确实是 `portal.py` 才算运行
+- 模块 zip 内容：`portal.py`、`webroot/index.html`、`webctl.sh`、`boot.sh`、`start.sh`、`stop.sh`、`status.sh`、`supervisor.sh`、`service.sh`、`uninstall.sh`、`common.sh`、`config.example.json`、`module.prop`
+
+## v1.1.3
+
+- 短信验证码模式支持注册时设置密码，之后可用“手机号 + 密码”直接登录
+- 已注册用户可用短信验证码重设密码
+- 发码限制改为：每个手机号 12 小时内最多获取 3 次验证码
+
+## v1.1.2
+
+- 修复开机自启：`service.sh` 不依赖 PATH，`boot.sh` 先等存储可写、等解锁后再拉起，并写入 `boot.log`
+- 修复 `stop.sh` / `start.sh` 的 pid 复用误判；修复 su / KernelSU 启动的进程忽略 SIGTERM 导致停不掉的问题
+
+## v1.1.1
+
+- 修复 WebUI 无法执行命令（`ksu.exec` 参数格式与回调方式）
+
+## v1.1.0
+
+- 新增 KernelSU WebUI 控制台：状态、已认证设备、用户管理、短信配置、日志
+- 数据目录外置到 `/sdcard/HotspotPortal`（配置文件、注册记录、日志）
+
+## v1.0.0
+
+- 首个版本：热点开启后自动接管，80 端口劫持 + DNS 劫持 + 认证前拦截转发
+- 三种认证方式：短信验证码、手机号+密码注册、共享密码
+- 支持本机 SIM 卡（Termux:API 直连）和阿里云 / 自定义短信接口发码
