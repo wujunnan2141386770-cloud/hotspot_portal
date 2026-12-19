@@ -1784,22 +1784,29 @@ def ctl_user_del(phone):
     return {"ok": True, "msg": "已删除"}
 
 
+def _pid_is_portal(pid):
+    """确认 pid 确实是门户守护进程（防止 pid 被系统复用后误判）。"""
+    if not pid or pid <= 0:
+        return False
+    try:
+        with open("/proc/%d/cmdline" % int(pid), "rb") as f:
+            parts = f.read().split(b"\0")
+    except Exception:  # noqa: BLE001
+        return False
+    args = [x.decode("utf-8", "replace") for x in parts if x]
+    return (
+        len(args) >= 2
+        and args[1].endswith("portal.py")
+        and "--ctl" not in args
+    )
+
+
 def _find_portal_pid():
     pids = []
     for name in os.listdir("/proc"):
         if not name.isdigit():
             continue
-        try:
-            with open("/proc/%s/cmdline" % name, "rb") as f:
-                parts = f.read().split(b"\0")
-        except Exception:  # noqa: BLE001
-            continue
-        args = [x.decode("utf-8", "replace") for x in parts if x]
-        if (
-            len(args) >= 2
-            and args[1].endswith("portal.py")
-            and "--ctl" not in args
-        ):
+        if _pid_is_portal(int(name)):
             pids.append(int(name))
     return sorted(pids)
 
@@ -1812,7 +1819,7 @@ def ctl_status():
             pid = int((f.read() or "0").strip())
     except Exception:  # noqa: BLE001
         pid = 0
-    alive = pid > 0 and os.path.exists("/proc/%d" % pid)
+    alive = _pid_is_portal(pid)
     if not alive:
         found = _find_portal_pid()
         if found:

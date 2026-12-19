@@ -3,9 +3,13 @@
 BASE=$(cd "$(dirname "$0")" && pwd)
 . "$BASE/common.sh"
 
+is_supervisor() {
+    [ -n "$1" ] && [ -d "/proc/$1" ] && kill -0 "$1" 2>/dev/null \
+        && tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -q "supervisor.sh"
+}
 if [ -f "$RUN/supervisor.pid" ]; then
     OLD=$(cat "$RUN/supervisor.pid" 2>/dev/null)
-    if [ -n "$OLD" ] && [ "$OLD" != "$$" ] && kill -0 "$OLD" 2>/dev/null; then
+    if is_supervisor "$OLD" && [ "$OLD" != "$$" ]; then
         echo "$(date '+%Y-%m-%d %H:%M:%S') supervisor already running pid=$OLD" >> "$LOG"
         exit 0
     fi
