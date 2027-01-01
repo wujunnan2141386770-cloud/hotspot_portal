@@ -105,6 +105,9 @@ DEFAULTS = {
     "sms_local_command": "",  # 自定义命令，支持 {phone} {text} {code}
     "sms_local_text": "【{title}】您的验证码是 {code}，{ttl} 分钟内有效，请勿泄露。",
     "sms_local_slot": -1,
+    # Termux:API 自动安装/配置（需要 root）
+    "termux_api_auto_install": True,
+    "termux_api_apk_url": "https://github.com/termux/termux-api/releases/download/v0.54.1/termux-api-app_v0.54.1%2Bgithub.debug.apk",
     "sms_code_length": 6,
     "sms_code_ttl": 300,
     "sms_resend_seconds": 60,
@@ -751,11 +754,155 @@ def ensure_termux_api_keepalive():
         ["am", "set-standby-bucket", pkg, "active"],
         ["cmd", "deviceidle", "whitelist", "+" + pkg],
         ["cmd", "appops", "set", pkg, "RUN_IN_BACKGROUND", "allow"],
+        ["cmd", "appops", "set", pkg, "RUN_ANY_IN_BACKGROUND", "allow"],
     ):
         try:
             subprocess.run(cmd, capture_output=True, timeout=10)
         except Exception:  # noqa: BLE001
             pass
+
+
+TERMUX_API_URL = (
+    "https://github.com/termux/termux-api/releases/download/v0.54.1/"
+    "termux-api-app_v0.54.1%2Bgithub.debug.apk"
+)
+TERMUX_API_PERMS = (
+    "android.permission.SEND_SMS",
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.POST_NOTIFICATIONS",
+)
+
+
+def _termux_api_apk_path():
+    return os.path.join(DATA_DIR, "termux-api.apk")
+
+
+def _download_termux_api_apk(url=""):
+    """下载 Termux:API APK 到数据目录（失败返回空串）。
+
+    支持多地址（配置里用逗号/换行分隔，可填镜像）、断点续传与重试。
+    """
+    urls = []
+    if url:
+        urls.append(url)
+    else:
+        cfg_url = str(CFG.get("termux_api_apk_url") or "").strip()
+        if cfg_url:
+            for u in cfg_url.replace(",", "\n").split("\n"):
+                u = u.strip()
+                if u and u not in urls:
+                    urls.append(u)
+        if TERMUX_API_URL not in urls:
+            urls.append(TERMUX_API_URL)
+    dst = _termux_api_apk_path()
+    tmp = dst + ".part"
+    for u in urls:
+        for attempt in range(3):
+            try:
+                have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
+                headers = {"User-Agent": "hotspot-portal"}
+                if have:
+                    headers["Range"] = "bytes=%d-" % have
+                req = urllib.request.Request(u, headers=headers)
+                with urllib.request.urlopen(req, timeout=45) as r:
+                    if have and getattr(r, "status", 200) != 206:
+                        have = 0
+                    mode = "ab" if have else "wb"
+                    with open(tmp, mode) as f:
+                        while True:
+                            chunk = r.read(65536)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                size = os.path.getsize(tmp)
+                if size < 5 * 1024 * 1024:
+                    raise RuntimeError("APK 文件过小（%d 字节）" % size)
+                os.replace(tmp, dst)
+                log("已下载 Termux:API APK：%d 字节 -> %s" % (size, dst))
+                return dst
+            except Exception as e:  # noqa: BLE001
+                log("下载 Termux:API APK 失败（第 %d 次，%s）：%s" % (attempt + 1, u, e))
+                time.sleep(2)
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    log("下载 Termux:API APK 失败：所有地址都不可用")
+    return ""
+
+
+def _find_termux_api_apk():
+    """找本地已缓存的 Termux:API APK（数据目录 / /data/local/tmp / 模块目录）。"""
+    cands = [
+        _termux_api_apk_path(),
+        "/data/local/tmp/termux-api.apk",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "termux-api.apk"),
+    ]
+    for p in cands:
+        try:
+            if os.path.isfile(p) and os.path.getsize(p) >= 5 * 1024 * 1024:
+                return p
+        except OSError:
+            pass
+    return ""
+
+
+def ensure_termux_api(install=True, cfg=None):
+    """确保 Termux:API 已安装并完成授权/保活（需要 root）。返回是否可用。"""
+    c = cfg if isinstance(cfg, dict) else (CFG or {})
+    pkg = "com.termux.api"
+    if not termux_api_available():
+        if not install or not c.get("termux_api_auto_install", True):
+            return False
+        log("未检测到 Termux:API，开始自动安装")
+        apk = _find_termux_api_apk()
+        if not apk:
+            apk = _download_termux_api_apk()
+        if not apk:
+            return False
+        if apk != _termux_api_apk_path():
+            try:
+                shutil.copyfile(apk, _termux_api_apk_path())
+            except Exception:  # noqa: BLE001
+                pass
+        # pm install 读不到 /storage（FUSE 权限），复制到 /data/local/tmp
+        src = apk
+        tmp_apk = "/data/local/tmp/termux-api.apk"
+        try:
+            shutil.copyfile(apk, tmp_apk)
+            os.chmod(tmp_apk, 0o644)
+            src = tmp_apk
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            r = subprocess.run(
+                ["/system/bin/pm", "install", "-r", "-d", src],
+                capture_output=True, timeout=180,
+            )
+            out = ((r.stdout or b"") + (r.stderr or b"")).decode(
+                "utf-8", "replace"
+            ).strip().replace("\n", " ")
+            log("Termux:API 安装结果：%s" % out)
+        except Exception as e:  # noqa: BLE001
+            log("安装 Termux:API 异常：%s" % e)
+        for _ in range(8):
+            if termux_api_available():
+                break
+            time.sleep(1)
+        if not termux_api_available():
+            log("Termux:API 自动安装失败")
+            return False
+        log("Termux:API 自动安装成功")
+    for perm in TERMUX_API_PERMS:
+        try:
+            subprocess.run(
+                ["/system/bin/pm", "grant", pkg, perm],
+                capture_output=True, timeout=15,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    ensure_termux_api_keepalive()
+    return True
 
 
 def _proc_starttime(pid):
@@ -780,6 +927,16 @@ def _termux_api_call(method, extras=None, stdin_data=b"", timeout=30):
     """
     if not termux_api_available():
         return False, "未安装 Termux:API"
+    # ColorOS/Oplus 会把缓存中的 Termux:API 冻结，广播被系统以
+    # “Skipping delivery ... due to frozen state” 跳过；先 force-stop
+    # 清掉缓存进程，广播才能把应用冷启动并送达。
+    try:
+        subprocess.run(
+            ["/system/bin/am", "force-stop", "com.termux.api"],
+            capture_output=True, timeout=10,
+        )
+    except Exception:  # noqa: BLE001
+        pass
     pid = os.getpid()
     uid = os.getuid()
     starttime = _proc_starttime(pid)
@@ -813,53 +970,66 @@ def _termux_api_call(method, extras=None, stdin_data=b"", timeout=30):
             argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
         )
 
+        # pending: 还没连上的监听 socket；conn_in: 已连上的结果 socket。
+        # 结果和 stdin 两个连接的先后顺序不固定，所以在同一个 select 里
+        # 同时处理 accept 和读结果，避免互相等待。
         pending = {s_in: "in", s_out: "out"}
-        conns = {}
+        conn_in = None
+        chunks = []
         deadline = time.time() + timeout
-        while pending and time.time() < deadline:
-            ready, _, _ = select.select(
-                list(pending), [], [], max(0.05, deadline - time.time())
-            )
-            if not ready:
-                break
-            for sk in ready:
-                try:
-                    conn, _ = sk.accept()
-                except OSError:
-                    continue
-                kind = pending.pop(sk)
-                conns[kind] = conn
-                if kind == "out":
+        try:
+            while time.time() < deadline:
+                rlist = list(pending)
+                if conn_in is not None:
+                    rlist.append(conn_in)
+                if not rlist:
+                    break
+                ready, _, _ = select.select(
+                    rlist, [], [], max(0.05, deadline - time.time())
+                )
+                if not ready:
+                    break
+                eof = False
+                for sk in ready:
+                    if sk is conn_in:
+                        try:
+                            data = sk.recv(4096)
+                        except OSError:
+                            data = b""
+                        if not data:
+                            eof = True
+                        else:
+                            chunks.append(data)
+                        continue
                     try:
-                        if stdin_data:
-                            conn.sendall(stdin_data)
+                        conn, _ = sk.accept()
                     except OSError:
-                        pass
-                    try:
-                        conn.shutdown(socket.SHUT_WR)
-                    except OSError:
-                        pass
-                    conn.close()
-        if "in" not in conns:
-            for c in conns.values():
+                        pending.pop(sk, None)
+                        continue
+                    kind = pending.pop(sk)
+                    if kind == "out":
+                        try:
+                            if stdin_data:
+                                conn.sendall(stdin_data)
+                        except OSError:
+                            pass
+                        try:
+                            conn.shutdown(socket.SHUT_WR)
+                        except OSError:
+                            pass
+                        conn.close()
+                    else:
+                        conn_in = conn
+                if eof:
+                    break
+        finally:
+            if conn_in is not None:
                 try:
-                    c.close()
+                    conn_in.close()
                 except OSError:
                     pass
+        if conn_in is None:
             return False, "Termux:API 无响应（未授权或应用未运行）"
-        conn_in = conns["in"]
-        chunks = []
-        try:
-            conn_in.settimeout(max(1.0, deadline - time.time()) if deadline > time.time() else 5)
-            while True:
-                data = conn_in.recv(4096)
-                if not data:
-                    break
-                chunks.append(data)
-        except socket.timeout:
-            pass
-        finally:
-            conn_in.close()
         out = b"".join(chunks).decode("utf-8", "replace").strip()
         if out.startswith("{"):
             try:
@@ -1006,6 +1176,8 @@ def _local_send(phone, code):
     else:
         sender = find_local_sender()
         if not sender:
+            if not termux_api_available():
+                ensure_termux_api()
             if termux_api_available():
                 last = ""
                 slot = _cfg_int("sms_local_slot", -1)
@@ -1935,7 +2107,15 @@ def main():
         log("config enabled=false，退出")
         return 0
     reg_load()
-    ensure_termux_api_keepalive()
+    if (
+        sms_provider(CFG) == "local"
+        and not str(CFG.get("sms_local_command") or "").strip()
+        and not find_local_sender(CFG)
+    ):
+        # 后台线程：未安装时自动下载安装 Termux:API 并授权，不阻塞门户启动
+        threading.Thread(target=ensure_termux_api, daemon=True).start()
+    else:
+        ensure_termux_api_keepalive()
     log("portal.py 启动，pid=%d，数据目录=%s" % (os.getpid(), DATA_DIR))
 
     signal.signal(signal.SIGTERM, _sig_handler)
@@ -2033,6 +2213,7 @@ def status():
     if sms_provider(cfg) == "local":
         print("sms_sender:", find_local_sender(cfg) or "(未找到)")
         print("termux_api:", "已安装" if termux_api_available() else "未安装")
+        print("termux_api_auto_install:", bool(cfg.get("termux_api_auto_install", True)))
     rc, out, _ = ipt(["-S", CHAIN])
     print("chain:", out.strip() or "(none)")
     rc, out, _ = ipt(["-S", "PREROUTING"])

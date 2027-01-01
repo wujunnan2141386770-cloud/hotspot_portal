@@ -19,6 +19,8 @@
   "sms_local_command": "",
   "sms_local_text": "【{title}】您的验证码是 {code}，{ttl} 分钟内有效，请勿泄露。",
   "sms_local_slot": -1,
+  "termux_api_auto_install": true,
+  "termux_api_apk_url": "https://github.com/termux/termux-api/releases/download/v0.54.1/termux-api-app_v0.54.1%2Bgithub.debug.apk",
   "sms_code_length": 6,
   "sms_code_ttl": 300,
   "sms_resend_seconds": 60,

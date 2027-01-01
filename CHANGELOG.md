@@ -1,5 +1,12 @@
 # 更新日志
 
+## v1.2.0
+
+- 修复短信发不出去：一加/ColorOS 会把缓存中的 Termux:API 冻结，系统以 `Skipping delivery ... due to frozen state` 跳过广播；每次调用前先 `am force-stop com.termux.api` 冷启动再广播
+- 修复 Termux:API socket 收发互相等待导致的超时（结果 socket 与 stdin socket 先后顺序不固定）
+- 新增 Termux:API 自动安装与配置：未安装时自动下载 APK（缓存到数据目录 `termux-api.apk`，支持多地址/断点续传/重试）、`pm install -r`、自动授权短信/电话状态/通知权限、设置待机桶与 Doze 白名单
+- 新增配置项 `termux_api_auto_install`、`termux_api_apk_url`
+
 ## v1.1.4
 
 - 修复重启后守护进程不启动：`supervisor.sh` 的存活检查改为核对进程命令行，过期 `supervisor.pid` 被其他进程复用时不再误判“已在运行”
