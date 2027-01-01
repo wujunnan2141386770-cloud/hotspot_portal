@@ -150,9 +150,11 @@ socket 协议发短信（这样就不依赖 Termux 的 prefix 是否 bootstrap �
 
 自动安装与配置（有 root 就不用自己动手）：
 
-- 守护进程启动时、以及发码前发现 `termux_api: 未安装`，会自动从 GitHub Release 下载
-  Termux:API APK（缓存在数据目录 `termux-api.apk`，可用 `termux_api_apk_url` 换源），
-  `pm install -r` 安装，并自动 `pm grant` 短信、电话状态、通知权限
+- 模块 zip **自带 Termux:API 安装包**（模块目录下的 `termux-api.apk`，v0.54.1，约 8.5 MB），
+  未安装时直接用自带 APK 安装，不需要联网
+- 守护进程启动时、以及发码前发现 `termux_api: 未安装`，会按「数据目录缓存 → 模块自带 APK →
+  从 GitHub Release 下载」的顺序取安装包（下载缓存在数据目录 `termux-api.apk`，可用
+  `termux_api_apk_url` 换源），`pm install -r` 安装，并自动 `pm grant` 短信、电话状态、通知权限
 - 启动时还会设置 active 待机桶、Doze 白名单、后台运行 appops
 - 一加/ColorOS 的「应用冻结」会让缓存中的 Termux:API 收不到广播
   （`Skipping delivery ... due to frozen state`），所以每次调用 API 前会先 `am force-stop com.termux.api`
@@ -264,7 +266,7 @@ curl -s -m 10 -X POST "https://your-provider.example/api/sms/send" \
 | `sms_local_sender` | `""` | 本机发送器路径，留空自动找 `termux-sms-send` |
 | `sms_local_slot` | `-1` | 用哪张 SIM 发码：`-1` 跟随系统默认，`0`/`1` 指定卡槽（双卡时用） |
 | `sms_local_command` | `""` | 自定义发送命令，支持 `{phone}` `{text}` `{code}` |
-| `termux_api_auto_install` | `true` | 未安装 Termux:API 时自动下载安装并授权（需要 root） |
+| `termux_api_auto_install` | `true` | 未安装 Termux:API 时自动安装并授权：优先模块自带 APK，缺失时才联网下载（需要 root） |
 | `termux_api_apk_url` | GitHub v0.54.1 | 自动安装用的 Termux:API APK 下载地址 |
 | `sms_local_text` | 见示例 | 本机短信正文模板 |
 | `title` / `subtitle` / `notice` | — | 认证页文案 |

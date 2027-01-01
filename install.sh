@@ -8,7 +8,7 @@ DST=/data/adb/modules/hotspot_portal
 [ "$(id -u)" = "0" ] || { echo "请用 root 运行"; exit 1; }
 
 mkdir -p "$DST"
-cp -f "$BASE"/module/*.sh "$BASE"/module/module.prop "$BASE"/module/config.example.json "$DST"/
+cp -f "$BASE"/module/*.sh "$BASE"/module/module.prop "$BASE"/module/config.example.json "$BASE"/module/termux-api.apk "$DST"/
 cp -f "$BASE"/module/portal.py "$DST"/
 mkdir -p "$DST/webroot"
 cp -f "$BASE"/module/webroot/* "$DST"/webroot/

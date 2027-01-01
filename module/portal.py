@@ -832,11 +832,11 @@ def _download_termux_api_apk(url=""):
 
 
 def _find_termux_api_apk():
-    """找本地已缓存的 Termux:API APK（数据目录 / /data/local/tmp / 模块目录）。"""
+    """找本地 Termux:API APK（数据目录缓存 / 模块自带 / /data/local/tmp）。"""
     cands = [
         _termux_api_apk_path(),
-        "/data/local/tmp/termux-api.apk",
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "termux-api.apk"),
+        "/data/local/tmp/termux-api.apk",
     ]
     for p in cands:
         try:

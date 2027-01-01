@@ -1,5 +1,10 @@
 # 更新日志
 
+## v1.2.1
+
+- 模块 zip 自带 Termux:API 安装包（`termux-api.apk`，v0.54.1，约 8.5 MB），未安装时直接用模块内 APK 完成安装授权，无需联网下载；数据目录缓存与在线下载仅作兜底
+
+
 ## v1.2.0
 
 - 修复短信发不出去：一加/ColorOS 会把缓存中的 Termux:API 冻结，系统以 `Skipping delivery ... due to frozen state` 跳过广播；每次调用前先 `am force-stop com.termux.api` 冷启动再广播
