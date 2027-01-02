@@ -195,6 +195,51 @@ HTTP 2xx 视为成功。可加 `sms_custom_token`，会以 `Authorization: Beare
 "sms_custom_token": ""
 ```
 
+### 短信平台（Webhook 发码：自建服务/机器人发码）
+
+**Webhook 模式下，验证码由你的服务来发**：portal 只生成验证码并 `POST` 到 `sms_webhook_url`，你的服务（QQ/微信机器人、自建脚本、中转服务）收到后把验证码发给用户；返回 HTTP 2xx 即视为发送成功。
+
+请求体 JSON：
+
+```json
+{"event":"sms.code","phone":"13800138000","code":"123456","text":"【WiFi 认证】您的验证码是 123456，5 分钟内有效，请勿泄露。","ttl":5,"time":1767000000,"time_str":"2026-12-05 19:00:00"}
+```
+
+请求头带 `X-Portal-Event: sms.code`；配置了 `sms_webhook_secret` 时带 `X-Hub-Signature-256: sha256=<HMAC-SHA256(secret, 原始请求体)>`。
+
+```json
+"sms_provider": "webhook",
+"sms_webhook_url": "https://your-bot.example.com/sms-webhook",
+"sms_webhook_secret": "",
+"sms_webhook_text": "【{title}】您的验证码是 {code}，{ttl} 分钟内有效，请勿泄露。"
+```
+
+### 事件钩子（event webhook）
+
+门户在关键动作发生时，向 `hooks` 里的地址异步 POST 事件（不阻塞认证流程）。每条钩子：
+
+```json
+{"event": "auth.success", "url": "https://your-bot.example.com/hook", "secret": "可选HMAC密钥"}
+```
+
+- `event` 支持 `*`、`auth.*` 以及逗号/空格分隔的多个事件
+- 请求体 JSON：`event`、`time`、`time_str` 加上该事件字段；请求头 `X-Portal-Event`、有密钥时加 `X-Hub-Signature-256: sha256=HMAC-SHA256(secret, 原始请求体)`
+- `hooks_full_phone: false` 时手机号脱敏为 `138****8000`
+- 超时 `hooks_timeout` 秒，失败只写日志、不影响认证流程
+- 事件：`portal.opened`、`sms.sent`、`sms.failed`、`auth.success`、`auth.failed`、`device.registered`、`user.added`、`user.removed`、`hotspot.on`、`hotspot.off`、`payment.required`、`payment.paid`、`payment.failed`、`payment.expired`
+
+### 支付门槛（可选，默认关）
+
+开启 `payment_enabled` 后：手机号/验证码（或密码）校验通过**不会立即放行**，而是生成待支付订单并展示支付页；支付确认后才下发上网权限（并记为已认证设备）。不开启时行为与原来完全一致。
+
+确认支付的三种方式（任选其一）：
+
+1. **轮询订单状态**：配置 `payment_check_url`（占位符 `{order_id}` `{phone}` `{ip}` `{amount}` `{title}`），门户每 3 秒 GET 一次；返回 JSON 里 `status`（或 `trade_status`）为 `paid/success/trade_success/trade_finished/finished/completed/complete` 或 `paid: true` 即确认，`failed/closed/cancelled/expired/refunded` 即失败。
+2. **回调**：支付服务 POST `/pay/callback`（JSON 或表单），字段 `order_id`（或 `out_trade_no`）、`key`（= `payment_callback_key`）、`status`（默认 `paid`）。`payment_callback_key` 为空时回调一律拒绝。
+3. **手动确认**：WebUI 或 `sh /data/adb/modules/hotspot_portal/webctl.sh pay-confirm <order_id>`。
+
+`payment_url` 是支付页模板，门户会把 `{order_id}` `{phone}` `{ip}` `{amount}` `{title}` 填好放进“去支付”按钮；留空时支付页只显示订单号/金额，由管理员手动确认。订单存于数据目录 `payments.json`，有效期 `payment_ttl` 秒。
+
 ### 换成第三方短信平台 / 接码服务
 
 先说清楚方向：**门户需要“发”验证码**，而常见的“接码平台”是给你一个虚拟号去“收”验证码，方向相反，不能直接用。你要换的是**短信发送服务**（阿里云、腾讯云、容联云、螺丝帽、短信宝、各类中转 API 都行）。
@@ -262,7 +307,21 @@ curl -s -m 10 -X POST "https://your-provider.example/api/sms/send" \
 | `sms_phone_limit` | `3` | 窗口内同一手机号最多发码次数 |
 | `require_password_on_register` | `true` | 短信模式下首次注册是否必须设置密码 |
 | `sms_max_per_ip_hour` | `20` | 每 IP 每小时发码上限 |
-| `sms_provider` | `aliyun` | `aliyun` / `custom` / `local`（本机 SIM 卡） |
+| `sms_provider` | `aliyun` | `aliyun` / `custom` / `local`（本机 SIM 卡）/ `webhook`（你的服务发码） |
+| `sms_webhook_url` | `""` | Webhook 发码地址（`provider=webhook`，POST JSON 后由你的服务负责发码） |
+| `sms_webhook_secret` | `""` | Webhook 发码 HMAC 密钥（请求头 `X-Hub-Signature-256`） |
+| `sms_webhook_text` | 见示例 | Webhook 发码正文模板（`{title}` `{code}` `{ttl}` `{phone}`） |
+| `hooks` | `[]` | 事件钩子列表：`[{"event":"auth.*","url":"https://...","secret":""}]` |
+| `hooks_timeout` | `5` | 钩子请求超时（秒） |
+| `hooks_full_phone` | `true` | 钩子里手机号是否传完整号码 |
+| `payment_enabled` | `false` | 认证通过后是否需支付确认才放行 |
+| `payment_amount` | `"1.00"` | 支付金额（展示/模板用） |
+| `payment_title` | `"WiFi 上网"` | 支付商品标题 |
+| `payment_url` | `""` | 支付页地址模板（占位符 `{order_id}` 等） |
+| `payment_check_url` | `""` | 订单状态查询地址模板（GET 返回 JSON） |
+| `payment_callback_key` | `""` | `/pay/callback` 回调密钥；留空则拒绝回调 |
+| `payment_ttl` | `600` | 订单有效期（秒） |
+| `payment_timeout` | `5` | 订单状态查询超时（秒） |
 | `sms_local_sender` | `""` | 本机发送器路径，留空自动找 `termux-sms-send` |
 | `sms_local_slot` | `-1` | 用哪张 SIM 发码：`-1` 跟随系统默认，`0`/`1` 指定卡槽（双卡时用） |
 | `sms_local_command` | `""` | 自定义发送命令，支持 `{phone}` `{text}` `{code}` |
@@ -313,6 +372,7 @@ su -c 'LD_LIBRARY_PATH=/data/data/com.dsharnessmobile.shell/files/usr/lib \
 /sdcard/HotspotPortal/
 ├── config.json          # 配置
 ├── registrations.jsonl  # 注册记录（短信模式不含密码；密码模式只存哈希）
+├── payments.json        # 支付订单（开启支付门槛后生成）
 ├── portal.log           # 运行日志
 └── console.log          # supervisor 日志
 ```

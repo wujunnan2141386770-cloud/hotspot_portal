@@ -1,5 +1,13 @@
 # 更新日志
 
+## v1.3.0
+
+- 新增事件钩子（event webhook）：`hooks` 配置多事件匹配（`*` / `auth.*` / 逗号分隔）、HMAC-SHA256 签名（`X-Hub-Signature-256`）、异步投递、失败只记日志；事件：`portal.opened`、`sms.sent`、`sms.failed`、`auth.success`、`auth.failed`、`device.registered`、`user.added`、`user.removed`、`hotspot.on`、`hotspot.off`、`payment.*`
+- 新增短信通道 `sms_provider=webhook`：portal 只生成验证码并 POST 到 `sms_webhook_url`（`phone/code/text/ttl`，可签名），由自建服务/机器人负责把验证码发到用户手里
+- 新增可选支付门槛 `payment_enabled`（默认关）：验证通过后先生成待支付订单，支持轮询 `payment_check_url`、`/pay/callback` 回调、WebUI/ctl 手动确认后放行；新增 `pay-list` / `pay-confirm` / `pay-fail` 控制命令，订单存 `payments.json`
+- WebUI：短信通道新增 Webhook 选项与字段；新增“支付门槛（可选）”配置卡片；保存配置逻辑抽成 `applyConfig`
+- 新增配置项 `hooks`、`hooks_timeout`、`hooks_full_phone`、`sms_webhook_url`、`sms_webhook_secret`、`sms_webhook_text`、`sms_timeout`、`payment_*`
+
 ## v1.2.1
 
 - 模块 zip 自带 Termux:API 安装包（`termux-api.apk`，v0.54.1，约 8.5 MB），未安装时直接用模块内 APK 完成安装授权，无需联网下载；数据目录缓存与在线下载仅作兜底

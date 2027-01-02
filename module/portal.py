@@ -90,7 +90,7 @@ DEFAULTS = {
     "verify_registered_password": True,
     "registrations_file": "registrations.jsonl",
     # ---- 短信验证码 ----
-    "sms_provider": "aliyun",  # aliyun | custom
+    "sms_provider": "aliyun",  # aliyun | custom | local | webhook
     "sms_aliyun_access_key_id": "",
     "sms_aliyun_access_key_secret": "",
     "sms_aliyun_sign_name": "",
@@ -100,6 +100,11 @@ DEFAULTS = {
     "sms_aliyun_param_key": "code",
     "sms_custom_url": "",
     "sms_custom_token": "",
+    # Webhook 发码（provider=webhook）：portal 只生成验证码，POST 给下面的地址，由你的服务负责把码发给用户
+    "sms_webhook_url": "",
+    "sms_webhook_secret": "",
+    "sms_webhook_text": "【{title}】您的验证码是 {code}，{ttl} 分钟内有效，请勿泄露。",
+    "sms_timeout": 10,
     # 本机发短信（用手机自己的 SIM 卡发）：provider=local
     "sms_local_sender": "",  # 留空=自动找 termux-sms-send
     "sms_local_command": "",  # 自定义命令，支持 {phone} {text} {code}
@@ -129,6 +134,23 @@ DEFAULTS = {
     "block_until_auth": True,
     "hijack_dns": True,
     "force_iface": "",
+    # ---- 事件钩子（event webhook）：把认证过程事件异步 POST 给外部服务 ----
+    # 例子: [{"event": "*", "url": "https://example.com/hook", "secret": "xxx"}]
+    # event 支持 "*"、"auth.*" 或逗号分隔的多个事件名
+    "hooks": [],
+    "hooks_timeout": 5,
+    "hooks_full_phone": True,  # false 则钩子里的手机号脱敏为 191****8105
+    # ---- 支付门槛（可选，默认关闭）：认证信息验证通过后，支付确认才放行 ----
+    "payment_enabled": False,
+    "payment_amount": "1.00",
+    "payment_title": "WiFi 上网",
+    # 支付页 URL 模板，可用占位符 {order_id} {phone} {ip} {amount} {title}
+    "payment_url": "",
+    # 订单状态查询 URL 模板（GET 返回 JSON，如 {"status":"paid"}），手机在热点下无法被外网回调时用轮询
+    "payment_check_url": "",
+    "payment_callback_key": "",  # /pay/callback 回调密钥（留空=拒绝回调，只能本机 ctl 确认）
+    "payment_ttl": 600,  # 待支付订单有效期（秒）
+    "payment_timeout": 5,
 }
 
 # 这些名字通常是 Android 的 AP（热点）网卡；wlan0 一般是 STA（连路由器的）网卡
@@ -684,6 +706,363 @@ def _cfg_int(key, default):
         return default
 
 
+# --------------------------------------------------------------------------
+# 事件钩子（event webhook）
+# --------------------------------------------------------------------------
+def hook_match(patterns, event):
+    if not patterns:
+        return True
+    for p in re.split(r"[,\s]+", str(patterns).strip()):
+        if not p:
+            continue
+        if p == "*" or p == event:
+            return True
+        if p.endswith(".*") and event.startswith(p[:-1]):
+            return True
+    return False
+
+
+def hook_phone(phone):
+    phone = str(phone or "")
+    if not phone:
+        return ""
+    if CFG.get("hooks_full_phone", True):
+        return phone
+    return mask_phone(phone)
+
+
+def _hook_deliver(url, body, sig, event, timeout):
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "hotspot-portal-hook/1.0",
+        "X-Portal-Event": event,
+    }
+    if sig:
+        headers["X-Hub-Signature-256"] = sig
+    try:
+        st, _ = _http_post(url, body, headers=headers, timeout=timeout)
+        if st >= 400:
+            log("事件钩子返回 HTTP %d：%s (%s)" % (st, event, url))
+    except Exception as e:  # noqa: BLE001
+        log("事件钩子发送失败 %s -> %s: %s" % (event, url, e))
+
+
+def hooks_emit(event, **data):
+    """异步发送事件钩子；任何异常都不影响认证主流程。"""
+    try:
+        hooks = CFG.get("hooks") or []
+        if not isinstance(hooks, list) or not hooks:
+            return
+        payload = {
+            "event": event,
+            "time": int(time.time()),
+            "time_str": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        payload.update(data)
+        body = json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        timeout = _cfg_int("hooks_timeout", 5)
+        for h in hooks:
+            if not isinstance(h, dict):
+                continue
+            url = str(h.get("url") or "").strip()
+            if not url or not hook_match(h.get("event", "*"), event):
+                continue
+            secret = str(h.get("secret") or "")
+            sig = ""
+            if secret:
+                sig = "sha256=" + hmac.new(
+                    secret.encode("utf-8"), body, hashlib.sha256
+                ).hexdigest()
+            threading.Thread(
+                target=_hook_deliver,
+                args=(url, body, sig, event, timeout),
+                daemon=True,
+            ).start()
+    except Exception as e:  # noqa: BLE001
+        log("事件钩子异常 %s: %s" % (event, e))
+
+
+# --------------------------------------------------------------------------
+# 支付门槛（可选）：认证信息校验通过后需支付确认才放行
+# 订单持久化在 DATA_DIR/payments.json（多进程共享，重启不丢）
+# --------------------------------------------------------------------------
+def _pay_file():
+    return os.path.join(DATA_DIR, "payments.json")
+
+
+def _pay_load():
+    try:
+        with open(_pay_file(), encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except Exception:  # noqa: BLE001
+        pass
+    return {}
+
+
+def _pay_save(data):
+    try:
+        tmp = _pay_file() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, _pay_file())
+    except Exception as e:  # noqa: BLE001
+        log("保存支付订单失败: %s" % e)
+
+
+def _pay_tx(fn):
+    """进程间文件锁保护下读-改-写 payments.json。"""
+    import fcntl
+
+    lf = None
+    try:
+        lf = open(_pay_file() + ".lock", "a+")
+        fcntl.flock(lf, fcntl.LOCK_EX)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        data = _pay_load()
+        res = fn(data)
+        _pay_save(data)
+        return res
+    finally:
+        if lf:
+            try:
+                fcntl.flock(lf, fcntl.LOCK_UN)
+                lf.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _pay_fill(tpl, sess):
+    out = str(tpl or "")
+    for k in ("order_id", "phone", "ip", "amount", "title", "mode"):
+        val = urllib.parse.quote(str(sess.get(k, "")), safe="")
+        out = out.replace("{%s}" % k, val)
+        out = out.replace("__%s__" % k.upper(), val)
+    return out
+
+
+def pay_create(phone, ip, mode, is_new=False):
+    now = time.time()
+    ttl = max(60, _cfg_int("payment_ttl", 600))
+    order_id = "HP%s%04x" % (time.strftime("%m%d%H%M%S"), random.getrandbits(16))
+    sess = {
+        "order_id": order_id,
+        "phone": phone or "",
+        "ip": ip,
+        "mode": mode,
+        "new_user": bool(is_new),
+        "amount": str(CFG.get("payment_amount") or "1.00"),
+        "title": str(CFG.get("payment_title") or "WiFi 上网"),
+        "created": now,
+        "expires": now + ttl,
+        "status": "pending",
+        "pay_url": "",
+        "last_check": 0.0,
+        "updated": now,
+    }
+    sess["pay_url"] = _pay_fill(CFG.get("payment_url") or "", sess)
+
+    def upd(data):
+        for k in [
+            k
+            for k, v in data.items()
+            if v.get("status") != "pending"
+            and now - float(v.get("updated", v.get("created", 0))) > 3600
+        ]:
+            data.pop(k, None)
+        for v in data.values():
+            if v.get("status") == "pending" and v.get("ip") == ip:
+                v["status"] = "replaced"
+                v["updated"] = now
+        data[order_id] = sess
+
+    _pay_tx(upd)
+    log(
+        "待支付订单 %s：%s (%s) 金额 %s 元"
+        % (order_id, mask_phone(phone) if phone else "-", ip, sess["amount"])
+    )
+    hooks_emit(
+        "payment.required",
+        order_id=order_id,
+        phone=hook_phone(phone),
+        ip=ip,
+        mode=mode,
+        amount=sess["amount"],
+        title=sess["title"],
+        pay_url=sess["pay_url"],
+        expires_in=int(ttl),
+    )
+    return sess
+
+
+def pay_confirm(order_id, status="paid", by="callback"):
+    order_id = str(order_id or "").strip()
+    status = "paid" if str(status).strip().lower() == "paid" else "failed"
+    now = time.time()
+
+    def upd(data):
+        s = data.get(order_id)
+        if not s:
+            return {"ok": False, "msg": "订单不存在"}
+        if s.get("status") != "pending":
+            return {"ok": False, "msg": "订单已处理（%s）" % s.get("status")}
+        s["status"] = status
+        s["updated"] = now
+        if status == "paid":
+            s["paid_at"] = now
+        return {"ok": True, "sess": dict(s)}
+
+    res = _pay_tx(upd)
+    if not res.get("ok"):
+        return res
+    s = res["sess"]
+    if status != "paid":
+        log("支付未完成：订单 %s (%s) 来源 %s" % (order_id, s.get("ip", ""), by))
+        hooks_emit(
+            "payment.failed",
+            order_id=order_id,
+            phone=hook_phone(s.get("phone", "")),
+            ip=s.get("ip", ""),
+            mode=s.get("mode", ""),
+            by=by,
+        )
+        return {"ok": True, "msg": "已标记为未支付"}
+    ip = s.get("ip", "")
+    if auth_add(ip):
+        STATE["authed"].add(ip)
+        if CFG.get("block_until_auth", True):
+            auth_fwd_add(ip)
+        log("支付成功，客户端已放行：订单 %s %s" % (order_id, ip))
+        hooks_emit(
+            "payment.paid",
+            order_id=order_id,
+            phone=hook_phone(s.get("phone", "")),
+            ip=ip,
+            mode=s.get("mode", ""),
+            amount=s.get("amount", ""),
+            by=by,
+        )
+        hooks_emit(
+            "auth.success",
+            phone=hook_phone(s.get("phone", "")) if s.get("phone") else "",
+            ip=ip,
+            mode=s.get("mode", ""),
+            new_user=bool(s.get("new_user")),
+            order_id=order_id,
+        )
+    else:
+        log("支付成功但放行失败：订单 %s %s" % (order_id, ip))
+    return {"ok": True, "msg": "已确认支付"}
+
+
+def pay_status(order_id):
+    order_id = str(order_id or "").strip()
+    s = _pay_load().get(order_id)
+    if not isinstance(s, dict):
+        return {"ok": False, "status": "unknown", "msg": "订单不存在或已过期"}
+    return {
+        "ok": True,
+        "order_id": s.get("order_id", order_id),
+        "status": s.get("status", "unknown"),
+        "amount": s.get("amount", ""),
+        "title": s.get("title", ""),
+        "pay_url": s.get("pay_url", ""),
+        "ip": s.get("ip", ""),
+        "expires_in": max(0, int(float(s.get("expires", 0)) - time.time())),
+    }
+
+
+def _pay_poll_order(s):
+    tpl = str(CFG.get("payment_check_url") or "").strip()
+    if not tpl:
+        return
+    try:
+        req = urllib.request.Request(
+            _pay_fill(tpl, s), headers={"User-Agent": "hotspot-portal-pay/1.0"}
+        )
+        ctx = ssl.create_default_context()
+        with urllib.request.urlopen(
+            req, timeout=_cfg_int("payment_timeout", 5), context=ctx
+        ) as r:
+            body = r.read(4096).decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        data = json.loads(body)
+    except Exception:  # noqa: BLE001
+        return
+    if not isinstance(data, dict):
+        return
+    raw = str(data.get("status") or data.get("trade_status") or "").strip().lower()
+    paid = bool(data.get("paid")) or raw in (
+        "paid", "success", "trade_success", "trade_finished",
+        "finished", "completed", "complete",
+    )
+    failed = raw in ("failed", "closed", "cancelled", "canceled", "expired", "refunded")
+    if paid:
+        pay_confirm(s.get("order_id", ""), "paid", by="poll")
+    elif failed:
+        pay_confirm(s.get("order_id", ""), "failed", by="poll")
+
+
+def pay_tick():
+    """主循环调用：过期处理 + 按 payment_check_url 轮询待支付订单。"""
+    now = time.time()
+    data = _pay_load()
+    polls = []
+    expired = []
+    for s in data.values():
+        if not isinstance(s, dict) or s.get("status") != "pending":
+            continue
+        if now >= float(s.get("expires", 0)):
+            expired.append(
+                {
+                    "order_id": s.get("order_id", ""),
+                    "phone": s.get("phone", ""),
+                    "ip": s.get("ip", ""),
+                    "mode": s.get("mode", ""),
+                }
+            )
+            continue
+        tpl = str(CFG.get("payment_check_url") or "").strip()
+        if tpl and now - float(s.get("last_check", 0)) >= 3:
+            s2 = dict(s)
+            s2["last_check"] = now
+            polls.append(s2)
+    if not expired and not polls:
+        return
+
+    def upd(d):
+        for u in expired:
+            cur = d.get(u["order_id"])
+            if cur and cur.get("status") == "pending":
+                cur["status"] = "expired"
+                cur["updated"] = now
+        for p in polls:
+            cur = d.get(p["order_id"])
+            if cur and cur.get("status") == "pending":
+                cur["last_check"] = p["last_check"]
+        return d
+
+    _pay_tx(upd)
+    for u in expired:
+        log("支付订单过期：%s (%s)" % (u["order_id"], u["ip"]))
+        hooks_emit(
+            "payment.expired",
+            order_id=u["order_id"],
+            phone=hook_phone(u["phone"]),
+            ip=u["ip"],
+            mode=u["mode"],
+        )
+    for p in polls:
+        threading.Thread(target=_pay_poll_order, args=(p,), daemon=True).start()
+
+
 def code_length():
     return max(4, min(8, _cfg_int("sms_code_length", 6)))
 
@@ -1058,8 +1437,9 @@ def _termux_api_call(method, extras=None, stdin_data=b"", timeout=30):
 def sms_configured(cfg=None):
     if sms_provider(cfg) == "local":
         return bool(find_local_sender(cfg)) or termux_api_available()
-    if str(CFG.get("sms_provider") or "") == "custom":
-        return bool(str(CFG.get("sms_custom_url") or "").strip())
+    if str(CFG.get("sms_provider") or "") in ("custom", "webhook"):
+        key = "sms_custom_url" if str(CFG.get("sms_provider") or "") == "custom" else "sms_webhook_url"
+        return bool(str(CFG.get(key) or "").strip())
     return all(
         [
             str(CFG.get("sms_aliyun_access_key_id") or "").strip(),
@@ -1149,6 +1529,53 @@ def _custom_send(phone, code):
     if 200 <= status < 300:
         return True, "验证码已发送"
     return False, "短信服务返回 HTTP %s" % status
+
+
+def _webhook_send(phone, code):
+    """provider=webhook：把验证码 POST 给外部服务，由外部服务（机器人/脚本）发码。"""
+    url = str(CFG.get("sms_webhook_url") or "").strip()
+    ttl = max(1, _cfg_int("sms_code_ttl", 300) // 60)
+    tpl = str(
+        CFG.get("sms_webhook_text")
+        or "【{title}】您的验证码是 {code}，{ttl} 分钟内有效，请勿泄露。"
+    )
+    try:
+        text = tpl.format(
+            title=str(CFG.get("title") or "WiFi 认证"),
+            code=code,
+            ttl=ttl,
+            phone=phone,
+        )
+    except Exception:  # noqa: BLE001
+        text = "您的验证码是 %s，%d 分钟内有效。" % (code, ttl)
+    payload = {
+        "event": "sms.code",
+        "phone": phone,
+        "code": code,
+        "text": text,
+        "ttl": ttl,
+        "time": int(time.time()),
+        "time_str": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "hotspot-portal-sms/1.0",
+        "X-Portal-Event": "sms.code",
+    }
+    secret = str(CFG.get("sms_webhook_secret") or "").strip()
+    if secret:
+        sig = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+        headers["X-Hub-Signature-256"] = "sha256=" + sig
+    try:
+        status, _resp = _http_post(
+            url, body, headers, timeout=_cfg_int("sms_timeout", 10)
+        )
+    except Exception as e:  # noqa: BLE001
+        return False, "Webhook 发码失败：%s" % e
+    if 200 <= status < 300:
+        return True, "验证码已发送"
+    return False, "Webhook 发码失败：HTTP %s" % status
 
 
 def _local_send(phone, code):
@@ -1246,18 +1673,23 @@ def send_code(phone, ip):
         if _rate_hit("ip", ip, _cfg_int("sms_max_per_ip_hour", 20)):
             return False, "请求过于频繁，请稍后再试"
     code = gen_code()
+    prov = sms_provider()
     try:
-        prov = sms_provider()
         if prov == "local":
             ok, msg = _local_send(phone, code)
         elif prov == "custom":
             ok, msg = _custom_send(phone, code)
+        elif prov == "webhook":
+            ok, msg = _webhook_send(phone, code)
         else:
             ok, msg = _aliyun_send(phone, code)
     except Exception as e:  # noqa: BLE001
         ok, msg = False, "短信发送异常：%s" % e
     if not ok:
         log("发送验证码失败 %s: %s" % (mask_phone(phone), msg))
+        hooks_emit(
+            "sms.failed", phone=hook_phone(phone), ip=ip, provider=prov, reason=msg
+        )
         return False, msg
     with CODES_LOCK:
         CODES[phone] = {
@@ -1269,6 +1701,7 @@ def send_code(phone, ip):
     _rate_record("phone", phone)
     _rate_record("ip", ip)
     log("已发送验证码：%s (%s)" % (mask_phone(phone), ip))
+    hooks_emit("sms.sent", phone=hook_phone(phone), ip=ip, provider=prov)
     return True, "验证码已发送"
 
 
@@ -1525,6 +1958,98 @@ def success_html(phone=""):
     )
 
 
+def pay_html(sess):
+    order_id = esc(sess.get("order_id", ""))
+    amount = esc(sess.get("amount", ""))
+    title = esc(sess.get("title", "WiFi 上网"))
+    phone_line = (
+        '<div class="hint" style="text-align:center">手机号 %s</div>'
+        % esc(mask_phone(sess.get("phone", "")))
+        if sess.get("phone")
+        else ""
+    )
+    pay_btn = (
+        '<a class="main" href="%s" target="_blank" rel="noopener">去支付 ¥%s</a>'
+        % (esc(sess.get("pay_url") or ""), amount)
+        if sess.get("pay_url")
+        else ""
+    )
+    after = str(CFG.get("after_auth_url") or "").strip()
+    show = bool(CFG.get("show_after_auth_url", True)) and after
+    after_btn = ('<a class="main" href="%s">开始上网</a>' % esc(after)) if show else ""
+    html = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#2f6bff">
+<title>等待支付</title>
+<style>__CSS__
+#payAction.hide,#payAfter.hide{display:none}
+.badge{font-size:28px;color:#fff;font-weight:700}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="badge" id="payBadge">…</div>
+  <h1 id="payTitle">等待支付</h1>
+  <p class="sub" id="paySub">__TITLE__</p>
+  <div class="hint" style="text-align:center">订单号 __ORDER__ · 应付 ¥__AMOUNT__</div>
+  __PHONE_LINE__
+  <div id="payAction">__PAY_BTN__</div>
+  <div id="payAfter" class="hide">__AFTER_BTN__</div>
+  <div class="foot" id="payFoot">支付完成后本页会自动放行，请勿关闭</div>
+</div>
+<script>
+(function(){
+  var order = "__ORDER_JS__";
+  function $(id){ return document.getElementById(id); }
+  function setDone(){
+    $("payBadge").className = "badge ok";
+    $("payBadge").textContent = "✓";
+    $("payTitle").textContent = "支付成功，已放行";
+    $("paySub").textContent = "现在可以正常上网了";
+    $("payAction").className = "hide";
+    $("payAfter").className = "";
+    $("payFoot").textContent = "已获得上网权限";
+  }
+  function setFail(txt){
+    $("payBadge").textContent = "!";
+    $("payTitle").textContent = txt;
+    $("paySub").textContent = "请返回重新认证";
+    $("payAction").innerHTML = '<a class="main" href="/portal">返回重新认证</a>';
+    $("payFoot").textContent = "";
+  }
+  var timer = setInterval(poll, 2000);
+  function poll(){
+    fetch("/pay/status?order=" + encodeURIComponent(order), {cache:"no-store"})
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        if (d.status === "paid"){ clearInterval(timer); setDone(); return; }
+        if (d.status === "failed"){ clearInterval(timer); setFail("支付未完成"); return; }
+        if (d.status === "expired"){ clearInterval(timer); setFail("订单已过期"); return; }
+        if (d.status === "replaced"){ clearInterval(timer); setFail("订单已被新订单替换"); return; }
+      })
+      .catch(function(){});
+  }
+  setTimeout(poll, 300);
+})();
+</script>
+</body>
+</html>"""
+    return (
+        html.replace("__CSS__", PAGE_CSS)
+        .replace("__TITLE__", title)
+        .replace("__ORDER__", order_id)
+        .replace("__AMOUNT__", amount)
+        .replace("__PHONE_LINE__", phone_line)
+        .replace("__PAY_BTN__", pay_btn)
+        .replace("__AFTER_BTN__", after_btn)
+        .replace("__ORDER_JS__", order_id)
+    )
+
+
 def portal_url():
     port = int(CFG.get("portal_port", 80))
     host = STATE["ip"] or "192.168.43.1"
@@ -1568,11 +2093,22 @@ class PortalHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
-        if path != "/favicon.ico":
+        if path not in ("/favicon.ico", "/pay/status"):
             log_client_request(
                 self.client_address[0], path, self.headers.get("Host", "")
             )
+        if path == "/pay/status":
+            q = parse_qs(urlparse(self.path).query)
+            order = (q.get("order") or q.get("order_id") or [""])[0]
+            self._json(pay_status(order))
+            return
         if path in ("/portal", "/portal/", "/index.html"):
+            hooks_emit(
+                "portal.opened",
+                ip=self.client_address[0],
+                host=self.headers.get("Host", ""),
+                mode=auth_mode(),
+            )
             self._send(200, portal_html().encode("utf-8"))
         elif path == "/favicon.ico":
             self._send(204)
@@ -1591,6 +2127,37 @@ class PortalHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(min(n, 8192)) if n > 0 else b""
         params = parse_qs(raw.decode("utf-8", "replace"))
         ip = self.client_address[0]
+
+        if path == "/pay/callback":
+            # 支付回调（局域网可达的支付服务/中转脚本调用）：POST form 或 JSON
+            # 字段: order_id, key, status=paid|failed
+            cb = {}
+            try:
+                j = json.loads(raw.decode("utf-8", "replace"))
+                if isinstance(j, dict):
+                    cb = j
+            except Exception:  # noqa: BLE001
+                cb = {}
+            if not cb:
+                cb = {k: (v or [""])[0] for k, v in params.items()}
+            order = str(cb.get("order_id") or cb.get("out_trade_no") or "").strip()
+            key = str(cb.get("key") or cb.get("token") or "").strip()
+            want = str(CFG.get("payment_callback_key") or "")
+            if not want:
+                self._json({"ok": False, "msg": "未配置 payment_callback_key，拒绝回调"}, 403)
+                return
+            if not hmac.compare_digest(key, want):
+                log("支付回调密钥错误：%s" % ip)
+                self._json({"ok": False, "msg": "密钥错误"}, 403)
+                return
+            st = str(cb.get("status") or "paid").strip().lower()
+            st = "paid" if st in (
+                "paid", "success", "trade_success", "trade_finished",
+                "finished", "completed", "complete", "1", "true",
+            ) else "failed"
+            res = pay_confirm(order, st, by="callback")
+            self._json(res, 200 if res.get("ok") else 400)
+            return
 
         if not ip_in_subnet(ip, STATE["ip"], STATE["prefix"]):
             log("拒绝请求：%s 不在热点网段" % ip)
@@ -1619,6 +2186,13 @@ class PortalHandler(BaseHTTPRequestHandler):
         minlen = min_pw_len()
 
         def deny(msg):
+            hooks_emit(
+                "auth.failed",
+                phone=hook_phone(phone),
+                ip=ip,
+                mode=mode,
+                reason=msg,
+            )
             self._send(200, portal_html(error=msg).encode("utf-8"))
 
         if require_phone and not phone_valid(phone):
@@ -1682,26 +2256,47 @@ class PortalHandler(BaseHTTPRequestHandler):
                     deny("该手机号已注册，密码不正确")
                     return
 
+        is_new = False
+        if require_phone:
+            if mode == "sms":
+                rec0 = REG.get(phone)
+                if not rec0:
+                    reg_save(phone, pw, ip, verified="sms")
+                    is_new = True
+                    log(
+                        "新手机号注册（短信+密码）：%s (%s)"
+                        % (mask_phone(phone), ip)
+                    )
+                elif pw and not _pw_match(pw, rec0.get("pw", "")):
+                    reg_save(phone, pw, ip, verified="sms")
+                    log("已通过验证码重设密码：%s (%s)" % (mask_phone(phone), ip))
+            elif phone not in REG:
+                reg_save(phone, pw, ip)
+                is_new = True
+                log("新手机号注册：%s (%s)" % (mask_phone(phone), ip))
+        if is_new:
+            hooks_emit(
+                "device.registered",
+                phone=hook_phone(phone),
+                ip=ip,
+                mode=mode,
+            )
+        if CFG.get("payment_enabled", False):
+            sess = pay_create(phone if require_phone else "", ip, mode, is_new)
+            self._send(200, pay_html(sess).encode("utf-8"))
+            return
         if auth_add(ip):
             STATE["authed"].add(ip)
             if CFG.get("block_until_auth", True):
                 auth_fwd_add(ip)
-            if require_phone:
-                if mode == "sms":
-                    rec0 = REG.get(phone)
-                    if not rec0:
-                        reg_save(phone, pw, ip, verified="sms")
-                        log(
-                            "新手机号注册（短信+密码）：%s (%s)"
-                            % (mask_phone(phone), ip)
-                        )
-                    elif pw and not _pw_match(pw, rec0.get("pw", "")):
-                        reg_save(phone, pw, ip, verified="sms")
-                        log("已通过验证码重设密码：%s (%s)" % (mask_phone(phone), ip))
-                elif phone not in REG:
-                    reg_save(phone, pw, ip)
-                    log("新手机号注册：%s (%s)" % (mask_phone(phone), ip))
             log("客户端已放行：%s" % ip)
+            hooks_emit(
+                "auth.success",
+                phone=hook_phone(phone) if require_phone else "",
+                ip=ip,
+                mode=mode,
+                new_user=is_new,
+            )
             self._send(
                 200, success_html(phone if require_phone else "").encode("utf-8")
             )
@@ -1817,6 +2412,9 @@ def setup(hs):
     if CFG.get("disable_ipv6_forward", True):
         ipv6_block_on(iface)
     log("门户已接管热点接口 %s (%s/%d)" % (iface, ip, prefix))
+    hooks_emit(
+        "hotspot.on", iface=iface, gateway=ip, prefix=prefix, mode=auth_mode()
+    )
     return True
 
 
@@ -1837,8 +2435,11 @@ def teardown():
     ipt(["-X", CHAIN])
     ipt_raw(["-F", FWD_CHAIN])
     ipt_raw(["-X", FWD_CHAIN])
+    was_active = bool(STATE.get("active"))
     if iface:
         log("热点已关闭，门户规则已清理 (%s)" % iface)
+    if was_active and iface:
+        hooks_emit("hotspot.off", iface=iface)
     STATE["active"] = False
     STATE["iface"] = None
     STATE["ip"] = None
@@ -1935,6 +2536,7 @@ def ctl_user_add(phone, password=""):
     with REG_LOCK:
         REG[phone] = rec
     log("手动添加用户：%s" % mask_phone(phone))
+    hooks_emit("user.added", phone=hook_phone(phone), source="manual")
     return {"ok": True, "msg": "已添加"}
 
 
@@ -1953,6 +2555,7 @@ def ctl_user_del(phone):
     with REG_LOCK:
         REG.pop(phone, None)
     log("手动删除用户：%s" % mask_phone(phone))
+    hooks_emit("user.removed", phone=hook_phone(phone), source="manual")
     return {"ok": True, "msg": "已删除"}
 
 
@@ -2007,6 +2610,14 @@ def ctl_status():
         "termux_api": bool(termux_api_available()),
         "users": len(ctl_users()),
         "authed": ctl_authed(),
+        "payment_enabled": bool(CFG.get("payment_enabled", False)),
+        "pending_payments": len(
+            [
+                s
+                for s in _pay_load().values()
+                if isinstance(s, dict) and s.get("status") == "pending"
+            ]
+        ),
     }
 
 
@@ -2089,6 +2700,35 @@ def ctl_main(argv):
             return {"ok": False, "msg": "缺少手机号"}
         ok, msg = send_code(normalize_phone(argv[1]), "127.0.0.1")
         return {"ok": ok, "msg": msg}
+    if action == "pay-list":
+        rows = [
+            s for s in _pay_load().values() if isinstance(s, dict)
+        ]
+        rows.sort(key=lambda x: float(x.get("created", 0)), reverse=True)
+        out = [
+            {
+                "order_id": r.get("order_id", ""),
+                "phone": mask_phone(r.get("phone", "")) if r.get("phone") else "",
+                "ip": r.get("ip", ""),
+                "mode": r.get("mode", ""),
+                "amount": r.get("amount", ""),
+                "status": r.get("status", ""),
+                "time": time.strftime(
+                    "%Y-%m-%d %H:%M:%S",
+                    time.localtime(float(r.get("created", 0))),
+                ),
+            }
+            for r in rows[:100]
+        ]
+        return {"ok": True, "orders": out}
+    if action == "pay-confirm":
+        if len(argv) < 2:
+            return {"ok": False, "msg": "缺少订单号"}
+        return pay_confirm(argv[1], "paid", by="ctl")
+    if action == "pay-fail":
+        if len(argv) < 2:
+            return {"ok": False, "msg": "缺少订单号"}
+        return pay_confirm(argv[1], "failed", by="ctl")
     if action == "restart":
         return ctl_restart()
     return {"ok": False, "msg": "未知操作：%s" % action}
@@ -2180,6 +2820,8 @@ def main():
             else:
                 if STATE["active"]:
                     teardown()
+            if CFG.get("payment_enabled", False) or _pay_file() and os.path.exists(_pay_file()):
+                pay_tick()
         except Exception:  # noqa: BLE001
             log("主循环异常:\n" + traceback.format_exc())
 
