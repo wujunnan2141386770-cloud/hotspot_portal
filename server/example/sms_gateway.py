@@ -454,7 +454,7 @@ def send_with_provider(cfg, phone, code, text="", ttl=5):
     """按 cfg['provider'] 分发。返回 (ok, msg)。"""
     prov = str(cfg.get("provider") or "log").lower()
     if prov == "log":
-        log("【模拟发码】%s -> %s" % (phone[:3] + "****" + phone[-4:], text or code))
+        log("【模拟发码】%s -> %s" % (phone, text or code))
         return True, "ok"
     fn = PROVIDER_SENDERS.get(prov)
     if not fn:
@@ -562,7 +562,7 @@ def make_handler(cfg, limiter):
                     return self._json(400, {"ok": False, "msg": "timestamp expired"})
 
             if not limiter.allow(phone):
-                log("限流：%s 超过每小时上限" % phone[:3] + "****" + phone[-4:])
+                log("限流：%s 超过每小时上限" % phone)
                 return self._json(429, {"ok": False, "msg": "rate limited"})
 
             prov = str(cfg.get("provider") or "log").lower()
@@ -570,9 +570,9 @@ def make_handler(cfg, limiter):
             ok, msg = send_with_provider(cfg, phone, code, str(d.get("text") or ""), ttl)
 
             if not ok:
-                log("发送失败 %s -> %s" % (phone[:3] + "****" + phone[-4:], msg))
+                log("发送失败 %s -> %s" % (phone, msg))
                 return self._json(502, {"ok": False, "msg": msg})
-            log("发送成功 %s (%s)" % (phone[:3] + "****" + phone[-4:], prov))
+            log("发送成功 %s (%s)" % (phone, prov))
             return self._json(200, {"ok": True, "msg": "sent"})
 
         def do_GET(self):

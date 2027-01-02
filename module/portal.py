@@ -884,7 +884,7 @@ def pay_create(phone, ip, mode, is_new=False):
     _pay_tx(upd)
     log(
         "待支付订单 %s：%s (%s) 金额 %s 元"
-        % (order_id, mask_phone(phone) if phone else "-", ip, sess["amount"])
+        % (order_id, phone or "-", ip, sess["amount"])
     )
     hooks_emit(
         "payment.required",
@@ -1686,7 +1686,7 @@ def send_code(phone, ip):
     except Exception as e:  # noqa: BLE001
         ok, msg = False, "短信发送异常：%s" % e
     if not ok:
-        log("发送验证码失败 %s: %s" % (mask_phone(phone), msg))
+        log("发送验证码失败 %s: %s" % (phone, msg))
         hooks_emit(
             "sms.failed", phone=hook_phone(phone), ip=ip, provider=prov, reason=msg
         )
@@ -1700,7 +1700,7 @@ def send_code(phone, ip):
         }
     _rate_record("phone", phone)
     _rate_record("ip", ip)
-    log("已发送验证码：%s (%s)" % (mask_phone(phone), ip))
+    log("已发送验证码：%s (%s)" % (phone, ip))
     hooks_emit("sms.sent", phone=hook_phone(phone), ip=ip, provider=prov)
     return True, "验证码已发送"
 
@@ -2204,20 +2204,20 @@ class PortalHandler(BaseHTTPRequestHandler):
             rec = REG.get(phone) or {}
             pw_ok = bool(rec.get("pw")) and bool(pw) and _pw_match(pw, rec.get("pw", ""))
             if rec.get("verified") == "manual":
-                log("白名单手机号免验证码通过：%s %s" % (mask_phone(phone), ip))
+                log("白名单手机号免验证码通过：%s %s" % (phone, ip))
             elif pw_ok:
-                log("已注册手机号密码登录：%s %s" % (mask_phone(phone), ip))
+                log("已注册手机号密码登录：%s %s" % (phone, ip))
             else:
                 if not code:
                     if rec.get("pw"):
-                        log("密码不正确（未提供验证码）：%s %s" % (mask_phone(phone), ip))
+                        log("密码不正确（未提供验证码）：%s %s" % (phone, ip))
                         deny("密码不正确，请重试；忘记密码可获取验证码登录")
                     else:
                         deny("首次使用请设置密码，并获取验证码")
                     return
                 ok, msg = check_code(phone, code)
                 if not ok:
-                    log("验证码校验失败 %s %s" % (mask_phone(phone), ip))
+                    log("验证码校验失败 %s %s" % (phone, ip))
                     deny(msg)
                     return
                 if pw:
@@ -2252,7 +2252,7 @@ class PortalHandler(BaseHTTPRequestHandler):
                     and CFG.get("verify_registered_password", True)
                     and not _pw_match(pw, rec.get("pw", ""))
                 ):
-                    log("注册密码不匹配：%s %s" % (mask_phone(phone), ip))
+                    log("注册密码不匹配：%s %s" % (phone, ip))
                     deny("该手机号已注册，密码不正确")
                     return
 
@@ -2263,17 +2263,14 @@ class PortalHandler(BaseHTTPRequestHandler):
                 if not rec0:
                     reg_save(phone, pw, ip, verified="sms")
                     is_new = True
-                    log(
-                        "新手机号注册（短信+密码）：%s (%s)"
-                        % (mask_phone(phone), ip)
-                    )
+                    log("新手机号注册（短信+密码）：%s (%s)" % (phone, ip))
                 elif pw and not _pw_match(pw, rec0.get("pw", "")):
                     reg_save(phone, pw, ip, verified="sms")
-                    log("已通过验证码重设密码：%s (%s)" % (mask_phone(phone), ip))
+                    log("已通过验证码重设密码：%s (%s)" % (phone, ip))
             elif phone not in REG:
                 reg_save(phone, pw, ip)
                 is_new = True
-                log("新手机号注册：%s (%s)" % (mask_phone(phone), ip))
+                log("新手机号注册：%s (%s)" % (phone, ip))
         if is_new:
             hooks_emit(
                 "device.registered",
@@ -2535,7 +2532,7 @@ def ctl_user_add(phone, password=""):
         return {"ok": False, "msg": "写入失败：%s" % e}
     with REG_LOCK:
         REG[phone] = rec
-    log("手动添加用户：%s" % mask_phone(phone))
+    log("手动添加用户：%s" % phone)
     hooks_emit("user.added", phone=hook_phone(phone), source="manual")
     return {"ok": True, "msg": "已添加"}
 
@@ -2554,7 +2551,7 @@ def ctl_user_del(phone):
     os.replace(tmp, path)
     with REG_LOCK:
         REG.pop(phone, None)
-    log("手动删除用户：%s" % mask_phone(phone))
+    log("手动删除用户：%s" % phone)
     hooks_emit("user.removed", phone=hook_phone(phone), source="manual")
     return {"ok": True, "msg": "已删除"}
 
