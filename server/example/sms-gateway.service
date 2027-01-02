@@ -1,0 +1,17 @@
+[Unit]
+Description=Hotspot Portal SMS Webhook Gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/sms-gateway
+EnvironmentFile=-/opt/sms-gateway/gateway.env
+ExecStart=/usr/bin/python3 /opt/sms-gateway/sms_gateway.py --config /opt/sms-gateway/config.json
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

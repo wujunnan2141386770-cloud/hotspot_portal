@@ -343,12 +343,23 @@ curl -s -m 10 -X POST "https://your-provider.example/api/sms/send" \
 
 - **状态**：守护进程是否在跑、热点网卡与网关地址、当前认证方式、短信通道是否就绪、已认证设备列表；可一键重启守护进程
 - **用户**：注册用户列表（手机号/方式/时间/IP），支持复制列表、按手机号添加、删除；**短信模式下手动添加的手机号会进入白名单，认证时免验证码**
-- **短信**：切换本机 SIM 卡 / 自定义 HTTP / 阿里云三种通道并填写参数，保存后自动重启生效；可对任意手机号发一条测试短信
+- **短信**：切换本机 SIM 卡 / Webhook（自建服务发码）/ 自定义 HTTP / 阿里云四种通道并填写参数；同一页还有“支付门槛（可选）”（开关、金额、支付页/查单地址、回调密钥、有效期）和“事件钩子（可选）”（添加/删除钩子的事件、接收地址、签名密钥，完整手机号开关）；保存后自动重启生效；可对任意手机号发一条测试短信
 - **日志**：查看最近 200 行 `portal.log`，可一键复制
 
 实现方式：`webroot/index.html` 是纯静态页面，通过 KernelSU 注入的 `ksu.exec()` 以 root 调 `webctl.sh`，后者再转给 `portal.py --ctl`，全部返回 JSON。没有另起 HTTP 服务，所以不占端口、也不需要额外鉴权。
 
 > 注意：WebUI 里的操作是以 root 身份执行的，能打开它的人就能改配置、加删用户。不要把 `/data/adb/hotspot_portal` 目录权限放开。
+
+## 短信 Webhook 服务端示例
+
+如果短信通道选 **Webhook（自建服务发码）**，仓库里的 `server/example/` 提供了一套可以直接部署的服务端示例：
+纯 Python 标准库实现，负责验签、校验时间戳/手机号/限流，再调用短信服务商的 API 把验证码发到用户手机上。
+
+- 支持服务商：阿里云、腾讯云、短信宝、螺丝帽、云片、赛邮 Submail（另有 `log` 仅联调）
+- 附带 `systemd` 服务单元、`Caddy` 自动 HTTPS 配置、环境变量示例
+- 热点 WebUI 里直接填 `https://sms.你的域名/sms-webhook` 和同一个签名密钥即可
+
+完整部署步骤见 [`server/example/README.md`](server/example/README.md)。
 
 ## 常用命令
 
@@ -454,6 +465,13 @@ module/          # 模块内容（打包进 zip 的根目录）
   config.example.json
 build.sh         # 生成 dist/hotspot_portal-<version>.zip
 install.sh       # root 直接部署（调试用）
+server/example/  # 短信 Webhook 服务端示例（自建发码服务，部署在自己的服务器上）
+  sms_gateway.py
+  config.example.json
+  gateway.env.example
+  sms-gateway.service
+  Caddyfile.example
+  README.md
 ```
 
 ## 捐赠

@@ -9,3 +9,6 @@ run/
 portal.log
 console.log
 registrations.jsonl
+server/example/config.json
+server/example/gateway.env
+server/example/__pycache__/

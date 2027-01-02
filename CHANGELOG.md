@@ -1,5 +1,12 @@
 # 更新日志
 
+## v1.3.1
+
+- WebUI：短信页新增“事件钩子（可选）”卡片，可在 KernelSU 管理器界面里添加/删除钩子（事件、接收地址、签名密钥）并开关完整手机号；保存后自动重启生效
+- 新增短信 Webhook 服务端示例 `server/example/`：`sms_gateway.py`（纯标准库，HMAC 验签、时间窗、手机号限流、IP 白名单、`/healthz`），支持 `log`（联调）/ 阿里云 / 腾讯云 / 短信宝 / 螺丝帽 / 云片 / 赛邮 Submail 六家短信服务商，配置可用 `gateway.env` 环境变量覆盖
+- 附 `config.example.json`、`gateway.env.example`、`sms-gateway.service`（systemd）、`Caddyfile.example`（自动 HTTPS）与部署说明 `server/example/README.md`
+- 目录结构说明补充 `server/example/`
+
 ## v1.3.0
 
 - 新增事件钩子（event webhook）：`hooks` 配置多事件匹配（`*` / `auth.*` / 逗号分隔）、HMAC-SHA256 签名（`X-Hub-Signature-256`）、异步投递、失败只记日志；事件：`portal.opened`、`sms.sent`、`sms.failed`、`auth.success`、`auth.failed`、`device.registered`、`user.added`、`user.removed`、`hotspot.on`、`hotspot.off`、`payment.*`

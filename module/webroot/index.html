@@ -198,6 +198,25 @@
     </div>
     <div class="hint">开启后：手机号/验证码校验通过先不下发上网权限，而是生成待支付订单；支付确认（轮询订单状态、/pay/callback 回调或 WebUI 手动确认）后才放行。事件钩子会收到 payment.required / payment.paid / payment.failed / payment.expired。</div>
   </div>
+
+  <div class="card">
+    <b>事件钩子（可选）</b>
+    <label style="display:flex;align-items:center;gap:8px;margin-top:10px">
+      <input id="cfgHooksFullPhone" type="checkbox" style="width:auto"> 钩子请求中发送完整手机号（不勾选则脱敏）
+    </label>
+    <div id="hookList" style="margin-top:10px"></div>
+    <label>事件（逗号分隔；支持 * 和 auth.* 通配）</label>
+    <input id="hookEvent" placeholder="auth.success,auth.failed">
+    <label>接收地址（https:// 或 http://）</label>
+    <input id="hookUrl" placeholder="https://bot.example.com/hook">
+    <label>签名密钥（可空；填写后请求头带 X-Hub-Signature-256）</label>
+    <input id="hookSecret" type="password" placeholder="可留空">
+    <div class="row" style="margin-top:14px">
+      <button class="primary" onclick="addHook()">添加钩子</button>
+      <button onclick="saveHooks()">保存钩子配置</button>
+    </div>
+    <div class="hint">事件：sms.sent / sms.failed / portal.opened / auth.failed / auth.success / device.registered / user.added / user.removed / hotspot.on / hotspot.off / payment.required / payment.paid / payment.failed / payment.expired。请求体为 JSON，含 event、time、time_str 及该事件字段；发送失败只写日志，不影响认证。</div>
+  </div>
 </section>
 
 <!-- ============ 日志 ============ -->
@@ -363,7 +382,46 @@ async function loadConfig(){
   document.getElementById("cfgPayCheckUrl").value = CFG.payment_check_url || "";
   document.getElementById("cfgPayKey").value = CFG.payment_callback_key || "";
   document.getElementById("cfgPayTtl").value = CFG.payment_ttl || 600;
+  document.getElementById("cfgHooksFullPhone").checked = CFG.hooks_full_phone !== false;
+  HOOKS = Array.isArray(CFG.hooks) ? CFG.hooks.map(h => ({event: h.event || "", url: h.url || "", secret: h.secret || ""})) : [];
+  renderHooks();
   renderSmsFields();
+}
+
+let HOOKS = [];
+function renderHooks(){
+  const box = document.getElementById("hookList");
+  if (!HOOKS.length){ box.innerHTML = '<div class="hint" style="margin-bottom:0">还没有钩子</div>'; return; }
+  box.innerHTML = HOOKS.map((h, i) =>
+    '<div class="hint" style="margin-bottom:8px"><div class="row between"><b>' + escHtml(h.event || "*") + '</b>' +
+    '<button class="sm" onclick="delHook(' + i + ')">删除</button></div>' +
+    '<div style="word-break:break-all">' + escHtml(h.url) + (h.secret ? ' · 已设密钥' : '') + '</div></div>'
+  ).join("");
+}
+function escHtml(t){
+  return String(t == null ? "" : t).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+function addHook(){
+  const event = document.getElementById("hookEvent").value.trim();
+  const url = document.getElementById("hookUrl").value.trim();
+  const secret = document.getElementById("hookSecret").value.trim();
+  if (!url){ toast("请填写接收地址"); return; }
+  if (!/^https?:\/\//i.test(url)){ toast("地址需以 http:// 或 https:// 开头"); return; }
+  HOOKS.push({event: event || "*", url, secret});
+  document.getElementById("hookEvent").value = "";
+  document.getElementById("hookUrl").value = "";
+  document.getElementById("hookSecret").value = "";
+  renderHooks();
+}
+function delHook(i){
+  HOOKS.splice(i, 1);
+  renderHooks();
+}
+async function saveHooks(){
+  await applyConfig({
+    hooks: HOOKS,
+    hooks_full_phone: !!document.getElementById("cfgHooksFullPhone").checked
+  });
 }
 
 async function savePay(){

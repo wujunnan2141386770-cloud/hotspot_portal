@@ -1,0 +1,4 @@
+# Caddy 会自动申请 HTTPS 证书，把域名反代到本机 8080
+sms.example.com {
+    reverse_proxy 127.0.0.1:8080
+}

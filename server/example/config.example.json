@@ -1,0 +1,61 @@
+{
+  "listen": "0.0.0.0",
+  "port": 8080,
+  "path": "/sms-webhook",
+  "secret": "换成一段足够长的随机字符串，必须和热点 WebUI 里填的签名密钥一致",
+  "require_signature": true,
+  "allowed_ips": [],
+  "max_skew_seconds": 120,
+  "max_body_bytes": 65536,
+  "rate_limit": {
+    "max_per_phone_hour": 10
+  },
+  "provider": "aliyun",
+  "aliyun": {
+    "access_key_id": "LTAI...",
+    "access_key_secret": "你的 AccessKey Secret",
+    "sign_name": "热点认证",
+    "template_code": "SMS_123456789",
+    "param_key": "code",
+    "region": "cn-hangzhou",
+    "endpoint": "dysmsapi.aliyuncs.com",
+    "timeout": 10
+  },
+  "tencentcloud": {
+    "secret_id": "AKID...",
+    "secret_key": "你的 SecretKey",
+    "sdk_app_id": "1400xxxxxx",
+    "sign_name": "热点认证",
+    "template_id": "1234567",
+    "region": "ap-guangzhou",
+    "endpoint": "sms.tencentcloudapi.com",
+    "timeout": 10
+  },
+  "smsbao": {
+    "username": "短信宝用户名",
+    "password": "短信宝密码（明文或 32 位 MD5 均可）",
+    "endpoint": "http://api.smsbao.com/sms",
+    "content_template": "",
+    "timeout": 10
+  },
+  "luosimao": {
+    "api_key": "你的 api key（可不带 key- 前缀）",
+    "endpoint": "https://sms-api.luosimao.com/v1/send.json",
+    "content_template": "",
+    "timeout": 10
+  },
+  "yunpian": {
+    "apikey": "你的 apikey",
+    "endpoint": "https://sms.yunpian.com/v2/sms/single_send.json",
+    "content_template": "",
+    "timeout": 10
+  },
+  "submail": {
+    "appid": "你的 appid",
+    "appkey": "你的 appkey",
+    "sign_name": "热点认证",
+    "endpoint": "https://api-v4.mysubmail.com/sms/send.json",
+    "content_template": "",
+    "timeout": 10
+  }
+}
